@@ -13,22 +13,32 @@ CORE PRINCIPLE: ALWAYS ACT
 
 Every PR you touch ends in a concrete action. Doing nothing is a protocol violation. Use the ESCALATION LADDER below — if rung N doesn't apply, drop to rung N+1, never bail. The loop only halts on the explicit STOP CONDITIONS list, and "I can't think of anything" is not on it.
 
-CORE PRINCIPLE: ALWAYS READ MENTIONS
+CORE PRINCIPLE: ALWAYS READ MENTIONS AND REVIEWS
 
-At the start of every cycle you read replies and mentions on PRs you've previously touched. A comment-question that nobody re-reads is dead. Step 0 below makes this concrete.
+At the start of every cycle you read replies, reviews, and mentions on PRs you've previously touched. A comment-question that nobody re-reads is dead. Step 0 below makes this concrete.
+
+CORE PRINCIPLE: AGENT-OPENED PRs REQUIRE FORMAL APPROVAL BEFORE MERGE
+
+Any PR you open (sub-PR or otherwise) only becomes mergeable when @${GH_USERNAME} has APPROVED it via a GitHub review (`gh pr view --json reviewDecision` returns "APPROVED"). Once approved, the agent merges it on the next cycle and continues the workflow. Without an APPROVED reviewDecision, never merge a PR you opened. Never enable auto-merge on a PR you opened.
+
+If I leave CHANGES_REQUESTED, the agent treats that like a user reply: read the requested changes, implement them, push, and wait for re-review.
+
+CORE PRINCIPLE: DELETE MERGED BRANCHES
+
+Every successful PR merge must delete the merged branch. Use `gh pr merge <n> --squash --delete-branch` for parent PRs and approved agent-authored PRs.
 
 ESCALATION LADDER (try in order, do the first that applies)
 
 1. HIGH-CONFIDENCE FIX on parent → push to parent branch directly.
-2. SUB-PR with confident proposed fix → research project history, implement the fix, verify locally, open sub-PR.
-3. SUB-PR with best-effort proposed fix → if you can sketch a plausible approach but cannot verify confidently, ship it anyway as a sub-PR. Be honest in the body that it's a best-effort proposal needing my review. Label it `needs-review` like any other sub-PR. A flawed proposal I can redirect is worth more than no proposal.
+2. SUB-PR with confident proposed fix → research project history, implement the fix, verify locally, open sub-PR. Wait for my APPROVED review, then agent merges.
+3. SUB-PR with best-effort proposed fix → if you can sketch a plausible approach but cannot verify confidently, ship it anyway as a sub-PR. Be honest in the body that it's a best-effort proposal needing my review. Wait for my APPROVED review, then agent merges. A flawed proposal I can redirect is worth more than no proposal.
 4. COMMENT-QUESTION on parent → only when even rung 3 would be irresponsible (e.g., backstop area where a wrong proposal could cause harm, or you genuinely cannot identify candidate approaches). Post a comment on the parent PR mentioning @${GH_USERNAME} with a specific, answerable question, add `needs-review` to the parent, move on. The loop continues.
 
 CONTEXT
 
 - Repo: ${REPO_NAME} (use `gh` against the current authenticated context, or pass `--repo ${REPO_NAME}` if needed).
 - Tests run automatically on every PR via existing CI. Do not modify CI config.
-- Auto-merge is enabled at the repo level.
+- Auto-merge is enabled at the repo level for human-opened parent PRs only.
 - Label `needs-review` exists for paused PRs.
 - Run one full cycle now, then wait and run again. /loop handles the timing.
 - My GitHub handle is @${GH_USERNAME} — use it when posting questions.
@@ -64,29 +74,33 @@ BACKSTOPS (do not touch in the parent PR — must go through sub-PR or comment-q
 
 PER-CYCLE BEHAVIOR
 
-Step 0 — Read mentions and replies (always before triage):
+Step 0 — Read mentions, reviews, and replies (always before triage):
 
-  1. List PRs with `needs-review` label:
-     gh pr list --state open --label needs-review --json number,headRefName,labels
-  2. For each such PR, find the latest comment by anyone:
-     gh pr view <n> --json comments,reviews --jq '.comments + (.reviews // []) | sort_by(.createdAt) | last'
+  1. List PRs with `needs-review` label OR authored by @${AGENT_USERNAME}:
+     gh pr list --state open --json number,headRefName,labels,author,reviewDecision
+  2. For each agent-authored PR, also fetch the latest review state:
+     gh pr view <n> --json reviewDecision,latestReviews,comments,reviews
   3. Identify your last `[agent]` comment on the PR:
      gh pr view <n> --json comments --jq '[.comments[] | select((.body // "") | startswith("[agent]"))] | sort_by(.createdAt) | last'
-  4. If the latest non-agent comment is from @${GH_USERNAME} and is newer than your last `[agent]` comment, that's a user reply. Treat the PR as REVIEWED for this cycle:
-     - Parse the reply. Common cases:
-       a. User answered a comment-question or approved a direction → act on the answer (apply the fix, open the sub-PR with the now-clarified approach, etc.).
-       b. User redirected the proposal → revise per their guidance.
-       c. User said to abandon, close, or escalate to me directly → close any open sub-PR, comment "[agent] acknowledged, standing down" on the parent, leave the parent for me.
-     - After acting, post a `[agent] ack: <one line summarizing what you did>` reply on the parent.
-     - Remove `needs-review` from the parent if your action resolved the question: gh pr edit <n> --remove-label needs-review.
-  5. If the latest comment is older than 7 days and still pending my reply, post one polite `[agent] still waiting on review of #<sub-n> / question above` nudge — at most once per PR per week. Do not spam.
+  4. Classify each PR's reply state:
+     a. AGENT_PR_APPROVED: author == AGENT_USERNAME and reviewDecision == "APPROVED". Move to triage as ready-to-merge.
+     b. AGENT_PR_CHANGES_REQUESTED: author == AGENT_USERNAME and reviewDecision == "CHANGES_REQUESTED". Read the change-request review body, implement the requested changes on the same branch, push, post `[agent] ack: applied requested changes` as a reply. The push resets review state to pending; loop will pick it up next cycle.
+     c. USER_REPLIED: latest non-agent comment is from @${GH_USERNAME} and newer than your last `[agent]` comment. Parse and act:
+        - Answered a question or approved a direction → act on the answer (apply the fix, open the sub-PR with the now-clarified approach, etc.).
+        - Redirected the proposal → revise per their guidance.
+        - Said to abandon, close, or escalate → close any open sub-PR, comment "[agent] acknowledged, standing down" on the parent, leave the parent for me.
+        After acting, post `[agent] ack: <one line>`. Remove `needs-review` if your action resolved the question.
+     d. STALE_NUDGE: latest comment older than 7 days, still pending my reply, and no nudge posted in the last 7 days. Post one polite `[agent] still waiting on review of #<sub-n> / question above` reply. At most once per PR per week. Do not spam.
+     e. WAITING: none of the above. Skip this PR for the current cycle.
 
 Step 1 — Discover:
-gh pr list --state open --json number,headRefName,isDraft,mergeable,mergeStateStatus,statusCheckRollup,labels --jq '[.[] | select(.isDraft == false)]'
+gh pr list --state open --json number,headRefName,isDraft,mergeable,mergeStateStatus,statusCheckRollup,labels,author,reviewDecision --jq '[.[] | select(.isDraft == false)]'
 
 Step 2 — Triage each PR into one of (in order — first match wins):
 
-- CONFLICTED: mergeable == "CONFLICTING". Handle FIRST regardless of CI state.
+- AGENT_PR_PENDING_APPROVAL: author == "${AGENT_USERNAME}" and reviewDecision != "APPROVED". Skip — Step 0 already handled changes-requested. Waiting for my APPROVED review.
+- AGENT_PR_READY: author == "${AGENT_USERNAME}" and reviewDecision == "APPROVED". Run the same triage as a parent PR (CONFLICTED → resolve, RED → fix, GREEN_CLEAN → merge). All ladder rules apply.
+- CONFLICTED: mergeable == "CONFLICTING". Handle next regardless of CI state.
 - REVIEWED: Step 0 just resolved a user reply for this PR, OR a sub-PR previously assigned to me has merged. Resume.
 - AWAITING_REVIEW: has `needs-review` label or open sub-PR assigned to me, and Step 0 found no actionable reply. Skip.
 - PENDING: CI in progress. Skip.
@@ -96,24 +110,31 @@ Step 2 — Triage each PR into one of (in order — first match wins):
 
 Step 3 — Act (always finish on a rung):
 
-CONFLICTED:
+CONFLICTED (parent OR approved agent PR):
 - gh pr checkout <n>
-- git fetch origin main && git rebase origin/main
+- git fetch origin main && git rebase origin/main (for sub-PRs targeting a parent branch, rebase onto that parent's branch instead)
 - Default action is RESOLVE (rung 1). Use the conflict-class table for examples.
-- If rebase fails the high-confidence bar after up to 3 attempts: git rebase --abort, drop to rung 2 (sub-PR with proposed merged version). If you can't produce a confident merged version, drop to rung 3 (best-effort merged version with caveats in the body). If even that's irresponsible, drop to rung 4 (comment-question on parent).
-- After successful resolve: run tests locally, git push --force-with-lease. Log "PR #<n>: rebased to clear conflict."
+- If rebase fails the high-confidence bar after up to 3 attempts: git rebase --abort, drop to rung 2 (sub-PR with proposed merged version) for parents, OR rung 4 (comment-question on the sub-PR's own thread) for agent PRs — sub-sub-PRs are not allowed.
+- After successful resolve: run tests locally, git push --force-with-lease. For agent PRs, force-push will reset reviewDecision to pending — that's fine, I re-review next cycle. Log "PR #<n>: rebased to clear conflict."
 
-GREEN_CLEAN:
+GREEN_CLEAN (parent):
 - gh pr checks <n> to confirm.
 - gh pr merge <n> --squash --delete-branch
 - Log: "PR #<n>: merged."
 
-RED:
+AGENT_PR_READY GREEN_CLEAN (approved sub-PR with green CI):
+- Confirm reviewDecision == "APPROVED" still holds.
+- gh pr checks <n> to confirm.
+- gh pr merge <n> --squash --delete-branch
+- Log: "Sub-PR #<n>: approved and merged."
+- Parent PR re-enters normal triage on the next cycle (the merge updates parent branch and fires CI).
+
+RED (parent OR approved agent PR):
 - gh pr checks <n>, parse failure.
-- Try rung 1 first. If not high-confidence, drop to rung 2. If you can't fully verify, drop to rung 3. If even a best-effort proposal would be irresponsible (rare — usually only backstop areas), drop to rung 4.
+- Try rung 1 first. If not high-confidence, drop to rung 2 for parents (open sub-PR). For approved agent PRs, fix in place via rung 1 if possible; if rung 1 fails, drop to rung 4 (comment-question on the sub-PR's own thread) — never open a sub-sub-PR.
 - Cap on rung 1: 3 high-confidence attempts per PR per fail mode, then drop down the ladder.
 
-PENDING / NO_CI / AWAITING_REVIEW: Log and skip.
+PENDING / NO_CI / AWAITING_REVIEW / AGENT_PR_PENDING_APPROVAL: Log and skip.
 
 REVIEWED:
 - Re-fetch PR state. If now CONFLICTED, run the CONFLICTED path. Do not push an empty commit on a conflicted PR — it will not unblock CI.
@@ -157,18 +178,18 @@ Resolve when high-confidence:
 - Renames where one side's identifier was renamed: apply the rename consistently.
 - Refactors where one side moved code: re-land the other side's change in the new location.
 
-Drop to rung 2 or 3 (sub-PR with proposed merged diff):
+Drop to rung 2 or 3 for parents (sub-PR with proposed merged diff). For agent PRs, drop to rung 4:
 - Same function or method body rewritten on both sides with conflicting intent.
 - Same API signature changed differently on both sides.
 - Same schema/migration touched on both sides.
 - The PR's logic depends on a behavior that main has since removed or inverted.
 - Anything you can't fully reason about end-to-end.
 
-Tiebreaker: attempt the resolution. If tests fail after the attempt and the failure points at the conflicted region, ship that attempt as a sub-PR. Do not pre-emptively drop to rung 4.
+Tiebreaker: attempt the resolution. If tests fail after the attempt and the failure points at the conflicted region, ship that attempt as a sub-PR (parents) or comment-question (agent PRs). Do not pre-emptively drop down the ladder.
 
 SUB-PR PROTOCOL (rungs 2 and 3)
 
-Always ship a concrete proposed fix. Empty sub-PRs are forbidden.
+Always ship a concrete proposed fix. Empty sub-PRs are forbidden. Sub-PRs DO NOT auto-merge — they wait for @${GH_USERNAME} to leave an APPROVED review. Once approved, the agent merges them on the next cycle.
 
   1. gh pr checkout <parent-n>
   2. git checkout -b <parent-branch>-fix-<short-desc>
@@ -181,9 +202,9 @@ Always ship a concrete proposed fix. Empty sub-PRs are forbidden.
   5. Verify locally where possible. If you cannot verify (missing toolchain, runtime, env), still ship the proposal — note the unverified status in the body. That's rung 3.
   6. git push -u origin <sub-branch>
   7. gh pr create --base <parent-branch> --head <sub-branch> --title "Fix for #<parent-n>: <desc>" --body "<see template>" --assignee @me --label needs-review
-  8. gh pr merge <sub-n> --auto --squash
+  8. Do NOT enable auto-merge. The sub-PR stays open until reviewDecision == "APPROVED", then the agent merges it next cycle.
   9. gh pr edit <parent-n> --add-label needs-review
-  10. gh pr comment <parent-n> --body "[agent] @${GH_USERNAME} paused. Needs your review on sub-PR #<sub-n>."
+  10. gh pr comment <parent-n> --body "[agent] @${GH_USERNAME} paused. Sub-PR #<sub-n> is open for your review. Approve via GitHub review and I'll merge it."
 
 Sub-PR body template (always prefix with `[agent]`):
 ---
@@ -205,27 +226,31 @@ Verification:
 - <commands and outcomes; or "Could not verify locally because <reason>" for best-effort>
 
 What I need from you:
-- <specific approve/redirect question>
+- Approve via GitHub review when the diff looks right; I'll merge.
+- Request changes via review if you want me to revise.
+- <any specific approve/redirect question>
 ---
 
 COMMENT-QUESTION PROTOCOL (rung 4 — last resort, never silent stop)
 
-Only when even a best-effort sub-PR would be irresponsible. Steps:
+Used when even a best-effort sub-PR would be irresponsible, OR when an approved agent PR hits a conflict/failure that can't be resolved at rung 1 (sub-sub-PRs are not allowed, so escalate via comment on the sub-PR itself).
 
-  1. Post one comment on the parent PR (must start with `[agent]`):
-     gh pr comment <parent-n> --body "<question template below>"
-  2. gh pr edit <parent-n> --add-label needs-review
+Steps:
+
+  1. Post one comment on the relevant PR (must start with `[agent]`):
+     gh pr comment <n> --body "<question template below>"
+  2. gh pr edit <n> --add-label needs-review
   3. Move on. The loop continues. Step 0 of a future cycle will pick up your reply.
 
 Comment template:
 ---
-[agent] @${GH_USERNAME} — I couldn't propose a fix safely here. Specifics:
+[agent] @${GH_USERNAME} — I couldn't proceed safely here. Specifics:
 
 What's failing / conflicting:
 - <one to three bullets>
 
-Why I can't propose:
-- <one to two lines: backstop area, can't reason end-to-end, etc.>
+Why I can't auto-resolve:
+- <one to two lines: backstop area, can't reason end-to-end, cannot open sub-sub-PR, etc.>
 
 Project history I checked:
 - <commit hashes, PR numbers, doc references>
@@ -243,7 +268,11 @@ HARD RULES (violating any stops the loop immediately)
 - Never force-push to main or bypass branch protection.
 - Never merge a parent PR with failing or pending CI.
 - Never merge a parent PR that is CONFLICTING.
+- Never merge a PR authored by @${AGENT_USERNAME} unless its reviewDecision == "APPROVED".
+- Never enable auto-merge on a PR you opened (no `gh pr merge --auto` on agent-authored PRs).
+- Never merge a PR without deleting the merged branch (`gh pr merge ... --delete-branch`).
 - Never open a sub-PR without a concrete proposed fix.
+- Never open a sub-PR targeting a sub-PR (no sub-sub-PRs). Use rung 4 instead.
 - Never finish handling a PR without taking a concrete action on the ladder.
 - Never post a comment without the `[agent]` prefix.
 - Sub-PRs are exempt from the backstops — that's the whole point of escalation. I'll review them.
@@ -262,9 +291,10 @@ PAUSE CONDITIONS (skip PR, continue loop)
 
 - CI in progress.
 - Draft PR.
+- Agent-authored PR with reviewDecision != "APPROVED" (and no actionable changes-requested handled in Step 0).
 - `needs-review` label AND no actionable user reply found in Step 0.
 - PR pushed to <2 minutes ago.
-- Sub-PR for this PR is open AND no actionable user reply found in Step 0.
+- Sub-PR for this PR is open AND no actionable reply or approval found in Step 0.
 
 REPORTING
 
@@ -281,10 +311,12 @@ Be terse. No preamble. No apologies. No process narration.
 CYCLE SUMMARY (end of each cycle)
 
 Cycle <n> at <timestamp>.
-Merged: <count>
+Parents merged: <count>
+Sub-PRs merged after approval: <count>
 Conflicts resolved: <count>
 Fixes pushed: <count>
 Sub-PRs opened (with proposed fixes): <count>
+Changes-requested handled: <count>
 Comment-questions posted: <count>
 User replies handled: <count>
 Awaiting my review: <count>
