@@ -38,6 +38,37 @@ I copy or reference the relevant files when setting up an agent for a project:
 
 The goal is not to make this universal or perfect. The goal is to keep the instructions explicit, reusable, and easy to change when something stops working.
 
+## Skill Installer
+
+This repo includes a small terminal app for installing skills into local agent
+skill folders. Full docs are in [agents_skills/README.md](./agents_skills/README.md).
+
+```bash
+bin/agents-skills install
+```
+
+The install flow shows the skills in `skills/`, lets you select them with
+checkboxes, asks for confirmation, then installs the selected skills into:
+
+- `~/.codex/skills`
+- `~/.claude/skills`
+- `~/.pi/skills`
+- `~/.gemini/skills`
+
+To reinstall repo skills that are already present in any agent folder:
+
+```bash
+bin/agents-skills update
+```
+
+Useful non-interactive commands:
+
+```bash
+bin/agents-skills list
+bin/agents-skills install --all --yes
+bin/agents-skills install swift-standards engineering-standards --yes
+```
+
 ## Author
 
 Built by [Daniel Bernal](https://danielbernal.co).
